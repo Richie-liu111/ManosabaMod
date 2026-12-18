@@ -1,5 +1,5 @@
 📦
-46046 /src/entry.js
+46241 /src/entry.js
 1938 /src/banner.js
 5796 /src/chapterdisplay.js
 88419 /src/choice.js
@@ -11,6 +11,7 @@
 28390 /src/menu.js
 5832 /src/movie.js
 15506 /src/providers.js
+6420 /src/resolution.js
 13594 /src/scripttext.js
 39569 /src/utils.js
 23003 /src/wbprobe.js
@@ -29,6 +30,7 @@ import { clearCutInCaches, preloadCutInTextures, setupCutInHooks } from "./cutin
 import { clearCreditCaches, setupCreditHooks } from "./credit.js";
 import { initChoiceHandlers, setupChoiceHandlerHooks } from "./choice.js";
 import { setupChapterDisplayHooks } from "./chapterdisplay.js";
+import { setupResolutionHooks } from "./resolution.js";
 import { setupScriptTextHooks } from "./scripttext.js";
 import { setupMovieHooks } from "./movie.js";
 import { addModLoader, setupLocaleReinjectHooks } from "./providers.js";
@@ -645,6 +647,8 @@ var DIAG = typeof MOD_DEBUG !== 'undefined' && MOD_DEBUG;
         hookLocaleAccessors();
         // 存档章节名支持 (镜像 Windows ModChapterDisplay)
         setupChapterDisplayHooks();
+        // 屏幕内分辨率解锁 (1512x982 / 1512x850; 运行时替换配置数组, 不改游戏文件)
+        setupResolutionHooks();
         // 剧本 `"文本"|#ID|` 引号修复 (无 C# 蓝本, 自建运行时补丁, 见 scripttext.js 头注释)
         setupScriptTextHooks();
         // WitchBook 线索支持
@@ -8457,6 +8461,164 @@ function _reinjectAll() {
 // 一次覆盖所有 ResourceLoader<T>). 此处仅做初始化日志, 不重复 attach (会叠加 onEnter 调用).
 export function setupLocaleReinjectHooks() {
     wblog("[v3] 语言切换重注入就绪 (HandleLocaleChanged onLeave → 主线程同步重注入, 无 JS timer)");
+}
+
+✄
+import { A, dbg, findClassAcrossImages, swallowed, swallowedWarn } from "./utils.js";
+import { info } from "./log.js";
+var hooked = false;
+var hookedAddrs = {};
+var patchedOnce = false;
+var fullOnce = false;
+var OFF = { config: 0xF8, cache: 0xF0, resolutions: 0x18, arrLen: 0x18, arrData: 0x20 };
+// 原地替换: 只动仍然匹配原值的槽位 (幂等; 重复调用无副作用)
+function patchConfig(self, tag) {
+    try {
+        if (!self || self.isNull() || self.toInt32() < 0x10000)
+            return false;
+        var cfg = self.add(OFF.config).readPointer();
+        if (cfg.isNull() || cfg.toInt32() < 0x10000)
+            return false;
+        var arr = cfg.add(OFF.resolutions).readPointer();
+        if (arr.isNull() || arr.toInt32() < 0x10000)
+            return false;
+        var n = arr.add(OFF.arrLen).readS32();
+        if (n < 4 || n > 64)
+            return false; // 布局不符时别乱写
+        var changes = [];
+        for (var i = 0; i < n; i++) {
+            var x = arr.add(OFF.arrData + i * 8).readS32();
+            var y = arr.add(OFF.arrData + i * 8 + 4).readS32();
+            var nx = 0, ny = 0;
+            if (x === 1920 && y === 1080) {
+                nx = 1512;
+                ny = 982;
+            }
+            else if (x === 1600 && y === 900) {
+                nx = 1512;
+                ny = 850;
+            }
+            if (!nx)
+                continue;
+            arr.add(OFF.arrData + i * 8).writeS32(nx);
+            arr.add(OFF.arrData + i * 8 + 4).writeS32(ny);
+            changes.push("[" + i + "] " + x + "x" + y + "→" + nx + "x" + ny);
+        }
+        if (changes.length) {
+            // 清 AvailableResolutionsForPc 缓存, 让原逻辑按新数组重算
+            self.add(OFF.cache).writePointer(ptr(0));
+            if (!patchedOnce) {
+                patchedOnce = true;
+                info("[分辨率] 已解锁屏幕内分辨率 (" + tag + "): " + changes.join(", "));
+            }
+            else {
+                dbg("[v3] resolution: 重打补丁 (" + tag + "): " + changes.join(", "));
+            }
+        }
+        return changes.length > 0;
+    }
+    catch (e) {
+        swallowedWarn("resolution.js:patchConfig", e);
+        return false;
+    }
+}
+function attachAt(addr, handlers, label) {
+    var key = addr.toString();
+    if (hookedAddrs[key])
+        return false;
+    hookedAddrs[key] = true;
+    Interceptor.attach(addr, handlers);
+    dbg("[v3] resolution: hooked " + label + " @ " + addr);
+    return true;
+}
+// 同时挂 methodPointer 和 virtualMethodPointer (接口/虚调用走 vtable 时用后者; 同址只挂一次)
+function hookMethod(cls, name, argc, handlers, label) {
+    var mi = A.cgm(cls, Memory.allocUtf8String(name), argc);
+    if (!mi || mi.isNull())
+        return 0;
+    var mp = mi.readPointer();
+    var n = 0;
+    if (mp && !mp.isNull())
+        n += attachAt(mp, handlers, label) ? 1 : 0;
+    try {
+        var vp = mi.add(8).readPointer();
+        if (vp && !vp.isNull() && vp.toString() !== mp.toString())
+            n += attachAt(vp, handlers, label + "(virtual)") ? 1 : 0;
+    }
+    catch (e) {
+        swallowed("resolution.js:hookMethod", e);
+    }
+    return n;
+}
+export function setupResolutionHooks() {
+    try {
+        if (hooked)
+            return;
+        hooked = true;
+        var cls = findClassAcrossImages("GigaCreation.NaninovelExtender.Cameras", "CameraManagerExtended");
+        if (!cls || cls.isNull()) {
+            dbg("[v3] resolution: CameraManagerExtended 未找到, 跳过分辨率解锁");
+            return;
+        }
+        var count = 0;
+        // 主入口: 引擎初始化服务 (此时 Configuration 实例已就绪, 早于选项 UI 读取)
+        count += hookMethod(cls, "InitializeService", 0, {
+            onEnter: function (a) {
+                try {
+                    patchConfig(a[0], "InitializeService");
+                }
+                catch (e) {
+                    swallowed("resolution.js:InitializeService.onEnter", e);
+                }
+            }
+        }, "CameraManagerExtended.InitializeService");
+        // 兜底 + 解锁 2560x1440 等高档位: 选项 UI / Initialize 查询可用分辨率时:
+        //   onEnter 先把配置数组补丁打上;
+        //   onLeave 强制返回/缓存 = 配置里全量 ResolutionsForPc (绕开屏幕上限过滤)。
+        count += hookMethod(cls, "get_AvailableResolutionsForPc", 0, {
+            onEnter: function (a) {
+                this.self = a[0];
+                try {
+                    patchConfig(a[0], "get_AvailableResolutionsForPc");
+                }
+                catch (e) {
+                    swallowed("resolution.js:getAvailable.onEnter", e);
+                }
+            },
+            onLeave: function (retval) {
+                try {
+                    var self = this.self;
+                    if (!self || self.isNull())
+                        return;
+                    var cfg = self.add(OFF.config).readPointer();
+                    if (cfg.isNull() || cfg.toInt32() < 0x10000)
+                        return;
+                    var full = cfg.add(OFF.resolutions).readPointer();
+                    if (full.isNull() || full.toInt32() < 0x10000)
+                        return;
+                    // 缓存也换成全量数组: 否则下次调用会命中原版缓存的过滤后数组
+                    self.add(OFF.cache).writePointer(full);
+                    retval.replace(full);
+                    if (!fullOnce) {
+                        fullOnce = true;
+                        var n = full.add(0x18).readS32();
+                        var names = [];
+                        for (var i = 0; i < n && i < 16; i++)
+                            names.push(full.add(0x20 + i * 8).readS32() + "x" + full.add(0x24 + i * 8).readS32());
+                        info("[分辨率] 已解锁全量可选列表 (" + n + " 项, 不检查屏幕上限): " + names.join(", "));
+                    }
+                }
+                catch (e) {
+                    swallowedWarn("resolution.js:getAvailable.onLeave", e);
+                }
+            }
+        }, "CameraManagerExtended.get_AvailableResolutionsForPc");
+        if (!count)
+            dbg("[v3] resolution: CameraManagerExtended 相关方法均未找到, 跳过分辨率解锁");
+    }
+    catch (e) {
+        swallowedWarn("resolution.js:setupResolutionHooks", e);
+    }
 }
 
 ✄

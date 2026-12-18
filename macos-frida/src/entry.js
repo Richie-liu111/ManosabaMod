@@ -16,6 +16,7 @@ import { clearCutInCaches, preloadCutInTextures, setupCutInHooks } from "./cutin
 import { clearCreditCaches, setupCreditHooks } from "./credit.js";
 import { initChoiceHandlers, setupChoiceHandlerHooks } from "./choice.js";
 import { setupChapterDisplayHooks } from "./chapterdisplay.js";
+import { setupResolutionHooks } from "./resolution.js";
 import { setupScriptTextHooks } from "./scripttext.js";
 import { setupMovieHooks } from "./movie.js";
 import { addModLoader, setupLocaleReinjectHooks } from "./providers.js";
@@ -531,6 +532,9 @@ var DIAG = typeof MOD_DEBUG !== 'undefined' && MOD_DEBUG;
 
         // 存档章节名支持 (镜像 Windows ModChapterDisplay)
         setupChapterDisplayHooks();
+
+        // 屏幕内分辨率解锁 (1512x982 / 1512x850; 运行时替换配置数组, 不改游戏文件)
+        setupResolutionHooks();
 
         // 剧本 `"文本"|#ID|` 引号修复 (无 C# 蓝本, 自建运行时补丁, 见 scripttext.js 头注释)
         setupScriptTextHooks();
