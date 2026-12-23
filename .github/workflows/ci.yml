@@ -6,7 +6,12 @@
 #
 # runner 用 macOS 而不是 ubuntu: dist 的**字节级可复现性**是在 macOS 上实测出来的
 # (frida-compile 输出与平台无关是推测, 没验证过)。用同平台才能让下面那条 diff 断言可信 ——
-# 换个平台万一产物字节不同, 这条检查会误报, 比没有还糟。公开仓库的 macOS runner 不额外计费。
+# 换个平台万一产物字节不同, 这条检查会误报, 比没有还糟。
+#
+# 2026-12-23: GitHub 托管 macOS runner 排队 15 分钟仍拿不到 (job 直接 cancelled, 一步没跑),
+# 改用仓库自托管 runner (本机 Mac, 标签 self-hosted/macOS/ARM64)。
+# 安全: 仓库是公开的, 自托管 runner 会执行 workflow 里的代码 (含 PR 代码的 npm ci/build),
+# 所以下面的 if 跳过 fork PR —— 只允许本仓库分支的 PR 和 push 触发的 job 落到这台机器上。
 name: CI
 
 on:
@@ -15,7 +20,9 @@ on:
 
 jobs:
   macos-frida:
-    runs-on: macos-latest
+    # 公开仓库 + 自托管 runner: 禁止 fork PR 在本机执行 (fork PR 仍会显示为 skipped)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64]
     defaults:
       run:
         working-directory: macos-frida
