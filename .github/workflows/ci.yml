@@ -32,8 +32,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: npm
-          cache-dependency-path: macos-frida/package-lock.json
+          # self-hosted runner 上不启用 cache: npm —— post 步骤会把整台机器的
+          # ~/.npm/_cacache (可达数 GB) 打包上传到 Actions cache, 卡几分钟到几十分钟
+          # (2026-12-23 实测 2.0 GB, 卡在 Post Run actions/setup-node@v4)
+
 
       # lockfile 锁死了 frida-compile 版本 (^16.4.2 → 实际 16.4.2), 这是 dist 可复现的前提之一
       - name: 安装依赖 (按 lockfile)
